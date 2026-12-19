@@ -20,7 +20,7 @@ class BaseDownloader(BaseHoster):
     __config__ = [
         ("enabled", "bool", "Activated", True),
         ("use_premium", "bool", "Use premium account if available", True),
-        ("fallback", "bool", "Fallback to free download if premium fails", True),
+        ("fallback", "bool", "Fallback to free download if premium fails", False),
     ]
 
     __description__ = """Base downloader plugin"""
@@ -111,7 +111,7 @@ class BaseDownloader(BaseHoster):
                 )
                 if (
                     not self.no_fallback
-                    and self.config.get("fallback", True)
+                    and self.config.get("fallback", False)
                     and self.premium
                     and exc.args[0] != "offline"
                 ):

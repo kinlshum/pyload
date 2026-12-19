@@ -299,6 +299,8 @@ class BaseHoster(BasePlugin):
         raise NotImplementedError
 
     def set_reconnect(self, reconnect):
+        #: Homelab default: never request a WAN reconnect.
+        reconnect = False
         if self.pyload.config.get("reconnect", "enabled"):
             reconnect = reconnect and self.pyload.api.is_time_reconnect()
             self.log_debug(
@@ -306,6 +308,8 @@ class BaseHoster(BasePlugin):
                 "Previous want_reconnect: {}".format(self.want_reconnect),
             )
             self.want_reconnect = bool(reconnect)
+        else:
+            self.want_reconnect = False
 
     def set_wait(self, seconds, strict=False):
         """
@@ -346,11 +350,15 @@ class BaseHoster(BasePlugin):
             self.log_warning(self._("Invalid wait time interval"))
             return
 
-        long_waiting = wait_time > self.config.get('max_wait', 10) * 60
+        long_waiting = wait_time > self.config.get('max_wait', 0) * 60
         if reconnect is None:
             reconnect = long_waiting
 
-        self.set_reconnect(reconnect)
+        #: Homelab default: reconnect stays false. A reconnect request fails now.
+        if reconnect:
+            self.fail(self._("Reconnect disabled; automatic wait/retry stopped."))
+
+        self.set_reconnect(False)
 
         self.waiting = True
         self.long_waiting = long_waiting
@@ -454,15 +462,8 @@ class BaseHoster(BasePlugin):
                 else self._("Fallback to free processing")
             )
 
-        if not premium:
-            if self.premium:
-                self.restart_free = True
-            else:
-                self.fail(
-                    "{} | {}".format(msg, self._("Url was already processed as free"))
-                )
-
-        raise Retry(msg)
+        #: Homelab default: no automatic restart or premium-to-free fallback.
+        self.fail(msg or self._("Automatic restart disabled"))
 
     def retry(self, attempts=5, wait=1, msg="", msgfail="Max retries reached"):
         """
@@ -473,24 +474,8 @@ class BaseHoster(BasePlugin):
         :param msg: message to pass to retry if attempts value was not yet reached
         :param msgfail: message passed to fail if attempts value was reached
         """
-        frame = inspect.currentframe()
-
-        try:
-            id = frame.f_back.f_lineno
-        finally:
-            del frame  #: Delete the frame or it won't be cleaned
-
-        if id not in self.retries:
-            self.retries[id] = 0
-
-        if 0 < attempts <= self.retries[id]:
-            self.fail(msgfail)
-
-        self.retries[id] += 1
-
-        self.wait(wait)
-
-        raise Retry(msg)
+        #: Homelab default: no automatic retry. Fail so the download aborts.
+        self.fail(msg or msgfail or self._("Automatic retry disabled"))
 
     def retry_captcha(
         self, attempts=10, wait=1, msg="", msgfail="Max captcha retries reached"

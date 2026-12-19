@@ -71,22 +71,26 @@ class DownloadThread(PluginThread):
                     continue
 
                 except Reconnect:
-                    self.queue.put(pyfile)
-                    # pyfile.req.clear_cookies()
-
-                    while self.m.reconnecting.is_set():
-                        time.sleep(0.5)
-
+                    pyfile.set_status("aborted")
+                    pyfile.error = "Reconnect disabled"
+                    self.pyload.log.info(
+                        self._("Download aborted: {} | reconnect disabled").format(
+                            pyfile.name
+                        )
+                    )
+                    self.clean(pyfile)
                     continue
 
                 except Retry as exc:
-                    reason = exc.args[0]
+                    reason = exc.args[0] if exc.args else "Automatic retry disabled"
+                    pyfile.set_status("aborted")
+                    pyfile.error = reason
                     self.pyload.log.info(
-                        self._("Download restarted: {name} | {msg}").format(
+                        self._("Download aborted: {name} | {msg}").format(
                             name=pyfile.name, msg=reason
                         )
                     )
-                    self.queue.put(pyfile)
+                    self.clean(pyfile)
                     continue
 
                 except Fail as exc:

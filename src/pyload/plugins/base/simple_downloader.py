@@ -18,9 +18,9 @@ class SimpleDownloader(BaseDownloader):
     __config__ = [
         ("enabled", "bool", "Activated", True),
         ("use_premium", "bool", "Use premium account if available", True),
-        ("fallback", "bool", "Fallback to free download if premium fails", True),
+        ("fallback", "bool", "Fallback to free download if premium fails", False),
         ("chk_filesize", "bool", "Check file size", True),
-        ("max_wait", "int", "Reconnect if waiting time is greater than minutes", 10),
+        ("max_wait", "int", "Reconnect if waiting time is greater than minutes", 0),
     ]
 
     __description__ = """Simple downloader plugin"""
@@ -305,7 +305,7 @@ class SimpleDownloader(BaseDownloader):
                     self._("Check result: ") + errmsg,
                     self._("Waiting 1 minute and retry"),
                 )
-                self.wait(60, reconnect=True)
+                self.wait(60, reconnect=False)
                 self.restart(errmsg)
         else:
             if self.CHECK_FILE:
@@ -364,7 +364,7 @@ class SimpleDownloader(BaseDownloader):
                     wait_time = parse.seconds(errmsg)
                     self.wait(
                         wait_time,
-                        reconnect=wait_time > self.config.get("max_wait", 10) * 60,
+                        reconnect=wait_time > self.config.get("max_wait", 0) * 60,
                     )
                     self.restart(self._("Download limit exceeded"))
 
@@ -396,7 +396,7 @@ class SimpleDownloader(BaseDownloader):
                     wait_time = parse.seconds(errmsg)
                     self.wait(
                         wait_time,
-                        reconnect=wait_time > self.config.get("max_wait", 10) * 60,
+                        reconnect=wait_time > self.config.get("max_wait", 0) * 60,
                     )
                     self.restart(self._("Download limit exceeded"))
 
@@ -431,7 +431,7 @@ class SimpleDownloader(BaseDownloader):
                     self.fail(self._("File can be downloaded by premium users only"))
 
                 else:
-                    self.wait(60, reconnect=True)
+                    self.wait(60, reconnect=False)
                     self.restart(errmsg)
 
         elif self.WAIT_PATTERN:
@@ -446,7 +446,7 @@ class SimpleDownloader(BaseDownloader):
                 wait_time = parse.seconds(waitmsg)
                 self.wait(
                     wait_time,
-                    reconnect=wait_time > self.config.get("max_wait", 10) * 60,
+                    reconnect=wait_time > self.config.get("max_wait", 0) * 60,
                 )
 
         self.log_info(self._("No errors found"))

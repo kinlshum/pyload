@@ -12,22 +12,178 @@ from ..anticaptchas.Turnstile import Turnstile
 from ..base.simple_downloader import SimpleDownloader
 
 
-class RapidgatorNet(SimpleDownloader):
+"""Rapidgator-only single-attempt policy for pyLoad dev102 / LinuxServer ls268.
+
+Inserted into the stock RapidgatorNet module by build.py. No global monkey
+patches: other downloaders retain the stock Browser and HTTPDownload.
+"""
+import glob
+import os
+import time
+
+import pycurl
+from pyload.core.network.exceptions import Fail, Reconnect, Retry
+from pyload.core.network.http.http_download import HTTPDownload
+from pyload.core.network.http.exceptions import BadHeader
+
+
+class _InitialFreeHandoff(Exception):
+    """One pre-transfer mode selection, handled inside this plugin."""
+
+
+class _SingleAttemptDownload(HTTPDownload):
+    def download(self, chunks=1, resume=False):
+        try:
+            # A manual queue reset must not silently truncate an old partial.
+            if glob.glob(glob.escape(self.filename) + ".chunk*"):
+                raise Fail(
+                    "Rapidgator partial files exist; automatic resume/restart is "
+                    "disabled. Review and explicitly clean up before retrying."
+                )
+            # One chunk prevents the stock failed-chunk fallback. Calling the
+            # transfer directly avoids HTTPDownload.download's errno-33 retry.
+            self._download(1, False)
+            return self.name_disposition if self.disposition else None
+        finally:
+            self.close()
+
+
+class _SingleAttemptPolicy:
+    NO_RETRY_POLICY = "rapidgator-single-attempt-v1"
+
+    def _no_retry(self):
+        return self.config.get("disable_retries", True)
+
+    def _no_reconnect(self):
+        return self.config.get("disable_reconnect", True) or self._no_retry()
+
+    def init(self):
+        super().init()
+        self._transfer_attempted = False
+        self._free_handoff_used = False
+
+    def _stop(self, reason):
+        self.no_fallback = True
+        self.fail(
+            "Rapidgator automatic retry disabled: {}. "
+            "Manual review/cleanup required.".format(reason)
+        )
+
+    def retry(self, attempts=5, wait=1, msg="", msgfail="Max retries reached"):
+        if not self._no_retry():
+            return super().retry(attempts, wait, msg, msgfail)
+        self._stop(msg or msgfail)
+
+    def temp_offline(self, msg=""):
+        if not self._no_retry():
+            return super().temp_offline(msg)
+        self._stop(msg or "Temporarily unavailable")
+
+    def restart(self, msg="", premium=True):
+        if not self._no_retry():
+            return super().restart(msg, premium)
+        if (
+            not premium
+            and self.premium
+            and self.config.get("allow_initial_free_handoff", True)
+            and not self._transfer_attempted
+            and not self._free_handoff_used
+        ):
+            self._free_handoff_used = True
+            self.restart_free = True
+            raise _InitialFreeHandoff()
+        self._stop(msg or "Restart requested")
+
+    def set_reconnect(self, reconnect):
+        if self._no_reconnect():
+            reconnect = False
+        return super().set_reconnect(reconnect)
+
+    def wait(self, seconds=None, reconnect=None):
+        if not self._no_reconnect():
+            return super().wait(seconds, reconnect)
+        if reconnect:
+            self._stop("Reconnect requested")
+        return super().wait(seconds, reconnect=False)
+
+    def _process(self, thread):
+        if not self._no_retry():
+            return super()._process(thread)
+        try:
+            try:
+                return super()._process(thread)
+            except _InitialFreeHandoff:
+                # No DownloadThread Retry/requeue and at most one mode change.
+                return super()._process(thread)
+        except (Retry, Reconnect):
+            self._stop("Retry/reconnect requested")
+        except pycurl.error as exc:
+            self._stop("Connection failed (curl {})".format(exc.args[0]))
+
+    def _download(
+        self, url, filename, get, post, referrer, cookies, disposition, resume, chunks
+    ):
+        if not self._no_retry():
+            return super()._download(
+                url, filename, get, post, referrer, cookies, disposition, resume, chunks
+            )
+        if self._transfer_attempted:
+            self._stop("A transfer was already attempted")
+        self._transfer_attempted = True
+        self.no_fallback = True
+        filename = os.fsdecode(filename)
+        req = self.req
+        req._size = 0
+        transfer = None
+        try:
+            # Same cookie jar, proxy/TLS options, bandwidth bucket, notification
+            # and referer plumbing as stock Browser.http_download.
+            transfer = _SingleAttemptDownload(
+                url, filename, size=self.pyfile.size, get=get, post=post,
+                referer=req.last_effective_url if referrer else None,
+                cj=req.cj if cookies else None, bucket=req.bucket,
+                options=req.options, status_notify=self._on_notification,
+                disposition=disposition,
+            )
+            req.dl = transfer
+            newname = transfer.download()
+            req.http.code = transfer.code
+            self.log_info(self._("File saved"))
+            return newname
+        except pycurl.error as exc:
+            self._stop("Transfer disconnected (curl {})".format(exc.args[0]))
+        except BadHeader as exc:
+            req.http.code = exc.code
+            self._stop("Transfer returned HTTP {}".format(exc.code))
+        except OSError as exc:
+            self._stop("Local file error {}".format(exc.errno))
+        finally:
+            if transfer is not None:
+                req._size = transfer.size
+            req.dl = None
+            self.pyfile.size = req.size
+            self.captcha.correct()
+
+
+class RapidgatorNet(_SingleAttemptPolicy, SimpleDownloader):
     __name__ = "RapidgatorNet"
     __type__ = "downloader"
-    __version__ = "0.60"
+    __version__ = "0.62"
     __status__ = "testing"
 
     __pattern__ = r"https?://(?:www\.)?(?:rapidgator\.(?:net|asia|)|rg\.to)/file/(?P<ID>\w+)"
     __config__ = [
+        ("disable_retries", "bool", "Disable automatic retries and reconnects", True),
+        ("disable_reconnect", "bool", "Disable reconnect", True),
+        ("allow_initial_free_handoff", "bool", "Allow initial premium to free handoff", True),
         ("enabled", "bool", "Activated", True),
         ("use_premium", "bool", "Use premium account if available", True),
-        ("fallback", "bool", "Fallback to free download if premium fails", True),
+        ("fallback", "bool", "Fallback to free download if premium fails", False),
         ("chk_filesize", "bool", "Check file size", True),
-        ("max_wait", "int", "Reconnect if waiting time is greater than minutes", 10),
+        ("max_wait", "int", "Reconnect if waiting time is greater than minutes", 0),
     ]
 
-    __description__ = """Rapidgator.net downloader plugin"""
+    __description__ = """Rapidgator.net: single attempt; no automatic retries"""
     __license__ = "GPLv3"
     __authors__ = [
         ("zoidberg", "zoidberg@mujmail.cz"),
@@ -87,12 +243,17 @@ class RapidgatorNet(SimpleDownloader):
             self.restart(message, premium=False)
 
         else:
+            if self._no_retry():
+                self._stop("API returned HTTP {}".format(status))
             self.account.relogin()
             self.retry(wait=60)
 
     def setup(self):
         self.resume_download = self.multi_dl = self.premium
         self.chunk_limit = -1 if self.premium else 1
+        if self._no_retry():
+            self.resume_download = False
+            self.chunk_limit = 1
 
     def handle_premium(self, pyfile):
         json_data = self.api_request(
